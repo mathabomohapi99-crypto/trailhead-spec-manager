@@ -1,254 +1,145 @@
-import { useEffect } from "react";
-import type {
-  ActionFunctionArgs,
-  HeadersFunction,
-  LoaderFunctionArgs,
-} from "react-router";
-import { useFetcher } from "react-router";
-import { useAppBridge } from "@shopify/app-bridge-react";
-import { authenticate } from "../shopify.server";
-import { boundary } from "@shopify/shopify-app-react-router/server";
+import type { HeadersFunction, LoaderFunctionArgs } from 'react-router';
+import { useLoaderData, useNavigate, useRouteError } from 'react-router';
+import { useAppBridge } from '@shopify/app-bridge-react';
+import { boundary } from '@shopify/shopify-app-react-router/server';
+import { authenticate } from '../shopify.server';
+import { ensureDefinitions } from '../specs/definitions.server';
+import {
+  formatWeight,
+  missingSpecs,
+  numericId,
+  parseMaterials,
+  parseWeight,
+} from '../specs/format';
+
+const PAGE_SIZE = 10;
+
+const PRODUCTS_QUERY = `
+  query SpecProducts($first: Int, $after: String, $last: Int, $before: String) {
+    products(first: $first, after: $after, last: $last, before: $before, sortKey: TITLE) {
+      nodes {
+        id
+        title
+        specWeight: metafield(namespace: "custom", key: "weight") { value }
+        specRating: metafield(namespace: "custom", key: "waterproof_rating") { value }
+        specMaterials: metafield(namespace: "custom", key: "materials") { value }
+      }
+      pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
+    }
+  }
+`;
+
+interface ProductNode {
+  id: string;
+  title: string;
+  specWeight: { value: string } | null;
+  specRating: { value: string } | null;
+  specMaterials: { value: string } | null;
+}
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  await authenticate.admin(request);
+  const { admin, session } = await authenticate.admin(request);
+  // The app sets itself up on a store that has no definitions yet
+  const setup = await ensureDefinitions(admin, session.shop);
 
-  return null;
-};
+  const url = new URL(request.url);
+  const after = url.searchParams.get('after');
+  const before = url.searchParams.get('before');
+  const variables = before
+    ? { last: PAGE_SIZE, before, first: null, after: null }
+    : { first: PAGE_SIZE, after, last: null, before: null };
 
-export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin } = await authenticate.admin(request);
-  const color = ["Red", "Orange", "Yellow", "Green"][
-    Math.floor(Math.random() * 4)
-  ];
-  const response = await admin.graphql(
-    `#graphql
-      mutation populateProduct($product: ProductCreateInput!) {
-        productCreate(product: $product) {
-          product {
-            id
-            title
-            handle
-            status
-            variants(first: 10) {
-              edges {
-                node {
-                  id
-                  price
-                  barcode
-                  createdAt
-                }
-              }
-            }
-          }
-        }
-      }`,
-    {
-      variables: {
-        product: {
-          title: `${color} Snowboard`,
-        },
-      },
-    },
-  );
-  const responseJson = await response.json();
+  const response = await admin.graphql(PRODUCTS_QUERY, { variables });
+  const json = await response.json();
+  // what a page costs: requested and actual (read it in the terminal while the app runs)
+  console.log('SpecProducts cost', JSON.stringify(json.extensions?.cost));
+  const connection = json.data.products;
 
-  const product = responseJson.data!.productCreate!.product!;
-  const variantId = product.variants.edges[0]!.node!.id!;
+  const rows = (connection.nodes as ProductNode[]).map((node) => {
+    const weight = parseWeight(node.specWeight?.value);
+    const rating = node.specRating?.value ?? null;
+    const materials = parseMaterials(node.specMaterials?.value);
+    return {
+      id: node.id,
+      title: node.title,
+      weight: formatWeight(weight),
+      rating: rating ?? '',
+      materials: materials.join(', '),
+      missing: missingSpecs({ weight, rating, materials }),
+    };
+  });
 
-  const variantResponse = await admin.graphql(
-    `#graphql
-    mutation shopifyReactRouterTemplateUpdateVariant($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
-      productVariantsBulkUpdate(productId: $productId, variants: $variants) {
-        productVariants {
-          id
-          price
-          barcode
-          createdAt
-        }
-      }
-    }`,
-    {
-      variables: {
-        productId: product.id,
-        variants: [{ id: variantId, price: "100.00" }],
-      },
-    },
-  );
-
-  const variantResponseJson = await variantResponse.json();
-
-  return {
-    product: responseJson!.data!.productCreate!.product,
-    variant:
-      variantResponseJson!.data!.productVariantsBulkUpdate!.productVariants,
-  };
+  return { rows, pageInfo: connection.pageInfo, setupErrors: setup.errors };
 };
 
 export default function Index() {
-  const fetcher = useFetcher<typeof action>();
-
+  const { rows, pageInfo, setupErrors } = useLoaderData<typeof loader>();
+  const navigate = useNavigate();
   const shopify = useAppBridge();
-  const isLoading =
-    ["loading", "submitting"].includes(fetcher.state) &&
-    fetcher.formMethod === "POST";
 
-  useEffect(() => {
-    if (fetcher.data?.product?.id) {
-      shopify.toast.show("Product created");
-    }
-  }, [fetcher.data?.product?.id, shopify]);
-
-  const generateProduct = () => fetcher.submit({}, { method: "POST" });
+  // Cancelling the picker answers undefined: nothing happens
+  const pickProduct = async () => {
+    const selected = await shopify.resourcePicker({ type: 'product', multiple: false });
+    if (!selected || selected.length === 0) return;
+    void navigate(`/app/products/${numericId(selected[0].id)}`);
+  };
 
   return (
-    <s-page heading="Shopify app template">
-      <s-button slot="primary-action" onClick={generateProduct}>
-        Generate a product
+    <s-page heading="Trailhead specs">
+      <s-button slot="primary-action" onClick={pickProduct}>
+        Edit a product
       </s-button>
 
-      <s-section heading="Congrats on creating a new Shopify app 🎉">
-        <s-paragraph>
-          This embedded app template uses{" "}
-          <s-link
-            href="https://shopify.dev/docs/apps/tools/app-bridge"
-            target="_blank"
-          >
-            App Bridge
-          </s-link>{" "}
-          interface examples like an{" "}
-          <s-link href="/app/additional">additional page in the app nav</s-link>
-          , as well as an{" "}
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql"
-            target="_blank"
-          >
-            Admin GraphQL
-          </s-link>{" "}
-          mutation demo, to provide a starting point for app development.
-        </s-paragraph>
-      </s-section>
-      <s-section heading="Get started with products">
-        <s-paragraph>
-          Generate a product with GraphQL and get the JSON output for that
-          product. Learn more about the{" "}
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql/latest/mutations/productCreate"
-            target="_blank"
-          >
-            productCreate
-          </s-link>{" "}
-          mutation in our API references.
-        </s-paragraph>
-        <s-stack direction="inline" gap="base">
-          <s-button
-            onClick={generateProduct}
-            {...(isLoading ? { loading: true } : {})}
-          >
-            Generate a product
-          </s-button>
-          {fetcher.data?.product && (
-            <s-button
-              onClick={() => {
-                shopify.intents.invoke?.("edit:shopify/Product", {
-                  value: fetcher.data?.product?.id,
-                });
-              }}
-              target="_blank"
-              variant="tertiary"
-            >
-              Edit product
-            </s-button>
-          )}
-        </s-stack>
-        {fetcher.data?.product && (
-          <s-section heading="productCreate mutation">
-            <s-stack direction="block" gap="base">
-              <s-box
-                padding="base"
-                borderWidth="base"
-                borderRadius="base"
-                background="subdued"
-              >
-                <pre style={{ margin: 0 }}>
-                  <code>{JSON.stringify(fetcher.data.product, null, 2)}</code>
-                </pre>
-              </s-box>
+      {setupErrors.length > 0 && (
+        <s-banner tone="critical" heading="The spec definitions could not be set up">
+          {setupErrors.map((message) => (
+            <s-paragraph key={message}>{message}</s-paragraph>
+          ))}
+        </s-banner>
+      )}
 
-              <s-heading>productVariantsBulkUpdate mutation</s-heading>
-              <s-box
-                padding="base"
-                borderWidth="base"
-                borderRadius="base"
-                background="subdued"
-              >
-                <pre style={{ margin: 0 }}>
-                  <code>{JSON.stringify(fetcher.data.variant, null, 2)}</code>
-                </pre>
-              </s-box>
-            </s-stack>
-          </s-section>
-        )}
-      </s-section>
-
-      <s-section slot="aside" heading="App template specs">
-        <s-paragraph>
-          <s-text>Framework: </s-text>
-          <s-link href="https://reactrouter.com/" target="_blank">
-            React Router
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>Interface: </s-text>
-          <s-link
-            href="https://shopify.dev/docs/api/app-home/using-polaris-components"
-            target="_blank"
-          >
-            Polaris web components
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>API: </s-text>
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql"
-            target="_blank"
-          >
-            GraphQL
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>Database: </s-text>
-          <s-link href="https://www.prisma.io/" target="_blank">
-            Prisma
-          </s-link>
-        </s-paragraph>
-      </s-section>
-
-      <s-section slot="aside" heading="Next steps">
-        <s-unordered-list>
-          <s-list-item>
-            Build an{" "}
-            <s-link
-              href="https://shopify.dev/docs/apps/getting-started/build-app-example"
-              target="_blank"
-            >
-              example app
-            </s-link>
-          </s-list-item>
-          <s-list-item>
-            Explore Shopify&apos;s API with{" "}
-            <s-link
-              href="https://shopify.dev/docs/apps/tools/graphiql-admin-api"
-              target="_blank"
-            >
-              GraphiQL
-            </s-link>
-          </s-list-item>
-        </s-unordered-list>
+      <s-section padding="none">
+        <s-table
+          paginate
+          hasNextPage={pageInfo.hasNextPage}
+          hasPreviousPage={pageInfo.hasPreviousPage}
+          onNextPage={() => void navigate(`?after=${encodeURIComponent(pageInfo.endCursor)}`)}
+          onPreviousPage={() => void navigate(`?before=${encodeURIComponent(pageInfo.startCursor)}`)}
+        >
+          <s-table-header-row>
+            <s-table-header listSlot="primary">Product</s-table-header>
+            <s-table-header>Weight</s-table-header>
+            <s-table-header>Waterproof rating</s-table-header>
+            <s-table-header>Materials</s-table-header>
+            <s-table-header>Specs</s-table-header>
+          </s-table-header-row>
+          <s-table-body>
+            {rows.map((row) => (
+              <s-table-row key={row.id}>
+                <s-table-cell>
+                  <s-link href={`/app/products/${numericId(row.id)}`}>{row.title}</s-link>
+                </s-table-cell>
+                <s-table-cell>{row.weight}</s-table-cell>
+                <s-table-cell>{row.rating}</s-table-cell>
+                <s-table-cell>{row.materials}</s-table-cell>
+                <s-table-cell>
+                  {row.missing.length > 0 ? (
+                    <s-badge tone="warning">Missing specs</s-badge>
+                  ) : (
+                    <s-badge tone="success">Complete</s-badge>
+                  )}
+                </s-table-cell>
+              </s-table-row>
+            ))}
+          </s-table-body>
+        </s-table>
       </s-section>
     </s-page>
   );
 }
 
-export const headers: HeadersFunction = (headersArgs) => {
-  return boundary.headers(headersArgs);
-};
+export function ErrorBoundary() {
+  return boundary.error(useRouteError());
+}
+
+export const headers: HeadersFunction = (headersArgs) => boundary.headers(headersArgs);

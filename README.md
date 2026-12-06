@@ -234,3 +234,30 @@ Shopify:
 Internationalization:
 
 - [Internationalizing your app](https://shopify.dev/docs/apps/best-practices/internationalization/getting-started)
+
+
+## Run it
+1. Node 22.12 or newer and Shopify CLI 5.0.1 (`npm install -g @shopify/cli@5.0.1`).
+2. Install with nothing newer than two weeks old: `npm install --before=YYYY-MM-DD` (use the date two weeks ago). `package-lock.json` is committed, so the versions stay pinned.
+3. `shopify app dev`, pick your dev store, open the app from the preview link and install it.
+4. The product data comes from the store itself: every product's `custom.weight`, `custom.waterproof_rating` and `custom.materials` metafields. If the store has no definitions yet, the app creates them. No secret, token or `.env` is in this repo.
+5. Checks: `npm run typecheck`, `npm run lint`, `npm test`.
+
+## App decisions
+1. **Routes.** `/app` (loader: sets up the definitions, reads ten products with their specs). `/app/products/:id` (loader: the product, the rating choices; action: validates and writes). From the template: `/auth/*` and `/auth/login` (loaders), `/webhooks/app/uninstalled` and `/webhooks/app/scopes_update` (actions), `/` (loader). Every loader and action starts with `authenticate.admin(request)`, so the token never leaves the server.
+2. **Scopes.** Only `write_products`: `products` and `product` (read), `metafieldsSet`, `metafieldsDelete`, `metafieldDefinitions` and `metafieldDefinitionCreate` (write). I could leave `read_products` out because write includes read.
+3. **"Missing specs".** A product is missing specs when its weight, waterproof rating or materials has no value (`missingSpecs` in `app/specs/format.ts`). The theme from 13.3 hides a spec when its value is blank, so a spec the page would hide is a spec this badge calls missing. Any product with all three shows "Complete".
+4. **The form.**
+
+| Field | What the server accepts | Where the rule comes from |
+|---|---|---|
+| `weightValue` | a number above zero, up to 3 decimals (a comma is read as a point); empty removes the weight | `validateSpecs` (`app/specs/validate.ts`); Shopify's own min and max on the definition refuse the rest |
+| `weightUnit` | grams, kilograms, ounces or pounds | `WEIGHT_UNITS` in `app/specs/format.ts` |
+| `rating` | exactly one of the definition's choices; empty removes it | the choices are READ from the definition in Shopify |
+| `materials` | one per line, trimmed, blanks and repeats dropped, at most 20 lines of at most 60 characters; empty removes the list | `validateSpecs` |
+
+The rating's choices live in the definition in Shopify, so there is ONE copy at run time. The only other copy is the seed list in `app/specs/definitions.server.ts`, used just to create the definition on a store that has none; it is never read for the form or for validation.
+5. **A store with no definitions.** On the home page and the edit page the app asks Shopify which definitions exist (`metafieldDefinitions`) and creates the missing ones with `metafieldDefinitionCreate`, with the same type, validations and storefront access as the 13.3 definitions. A definition that exists is left alone. If two runs race, the second gets `TAKEN` and that counts as done. If creation is refused (a missing scope, for example) the home page shows Shopify's own words in a banner. The app never creates a spec value.
+6. **Paging.** Ten products a page, sorted by title, `first`/`after` forwards and `last`/`before` backwards with the connection's `endCursor` and `startCursor`, through the table's own next and previous events. A page costs about 1 for the connection, 10 for the products and 30 for the three metafields each, about 41 requested; the exact requested and actual numbers are logged in the terminal as `SpecProducts cost`: TODO (copy them here).
+7. **Where the data lives.** Specs are the merchant's metafields (`custom` namespace), because the theme shows them and the merchant owns them. The app stores no spec. The only database is the template's session store (Prisma and SQLite), which holds the access token and is git-ignored. No app-owned metafields.
+8. **What my checks cannot tell me.** `npm run typecheck`, lint and the unit tests cannot see the parts that only run inside the admin: the resource picker and its cancel, the save bar, the toast, the real GraphQL schema (a misspelt field in a query only fails when the page loads), the permissions a store grants, or another store's data. I check by running the app in the admin, by cancelling the picker, by sending a request with no session with curl, and by the reviewer installing it on a fresh dev store.
