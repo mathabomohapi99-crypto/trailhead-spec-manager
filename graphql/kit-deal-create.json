@@ -1,0 +1,23 @@
+{
+    "discount":  {
+                     "title":  "Kit deal",
+                     "functionHandle":  "kit-deal",
+                     "discountClasses":  [
+                                             "PRODUCT",
+                                             "SHIPPING"
+                                         ],
+                     "combinesWith":  {
+                                          "orderDiscounts":  false,
+                                          "productDiscounts":  false,
+                                          "shippingDiscounts":  false
+                                      },
+                     "metafields":  [
+                                        {
+                                            "namespace":  "$app:kit-deal",
+                                            "key":  "config",
+                                            "type":  "json",
+                                            "value":  "{\"mainTypes\":[\"Jacket\",\"Tent\",\"Boots\",\"Pack\"],\"twoKindsPercent\":5,\"threeOrMoreKindsPercent\":10,\"freeShippingMinimum\":2500,\"maxWeightKg\":10}"
+                                        }
+                                    ]
+                 }
+}

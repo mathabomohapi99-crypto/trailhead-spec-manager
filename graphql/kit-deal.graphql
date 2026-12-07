@@ -1,0 +1,21 @@
+# Run these in the GraphiQL that "shopify app dev" opens (an app can only use its own functions).
+# Variables: graphql/kit-deal-*.json. The discount id in them is a PLACEHOLDER: use the id CreateKitDeal returns.
+
+# ==== CreateKitDeal ====
+# What: creates the automatic discount from the function (by handle) with its configuration in one call.
+mutation CreateKitDeal($discount: DiscountAutomaticAppInput!) {
+  discountAutomaticAppCreate(automaticAppDiscount: $discount) {
+    automaticAppDiscount { discountId title status }
+    userErrors { field message code }
+  }
+}
+
+# ==== ChangeKitDealConfig ====
+# What: changes a number on the LIVE discount. No deploy, no code change: the next checkout follows it.
+# Variables: kit-deal-set-15.json (10 -> 15), kit-deal-set-10.json (back), kit-deal-set-bad.json (a bad number, for the second twist).
+mutation ChangeKitDealConfig($metafields: [MetafieldsSetInput!]!) {
+  metafieldsSet(metafields: $metafields) {
+    metafields { key namespace value }
+    userErrors { field message code }
+  }
+}

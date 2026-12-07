@@ -261,3 +261,47 @@ The rating's choices live in the definition in Shopify, so there is ONE copy at 
 6. **Paging.** Ten products a page, sorted by title, `first`/`after` forwards and `last`/`before` backwards with the connection's `endCursor` and `startCursor`, through the table's own next and previous events. A page costs about 1 for the connection, 10 for the products and 30 for the three metafields each, about 41 requested; the exact requested and actual numbers are logged in the terminal as `SpecProducts cost`: TODO (copy them here).
 7. **Where the data lives.** Specs are the merchant's metafields (`custom` namespace), because the theme shows them and the merchant owns them. The app stores no spec. The only database is the template's session store (Prisma and SQLite), which holds the access token and is git-ignored. No app-owned metafields.
 8. **What my checks cannot tell me.** `npm run typecheck`, lint and the unit tests cannot see the parts that only run inside the admin: the resource picker and its cancel, the save bar, the toast, the real GraphQL schema (a misspelt field in a query only fails when the page loads), the permissions a store grants, or another store's data. I check by running the app in the admin, by cancelling the picker, by sending a request with no session with curl, and by the reviewer installing it on a fresh dev store.
+
+## Run it
+1. Node 22.12 or newer and Shopify CLI 5.0.1 with auto-upgrade off (`shopify config autoupgrade off`).
+2. The extension is `extensions/kit-deal` (generated with `shopify app generate extension --template discount --name kit-deal --flavor vanilla-js`). Install with nothing newer than two weeks old: `cd extensions/kit-deal`, then `npm install --before=YYYY-MM-DD`.
+3. Test: `npm test` inside `extensions/kit-deal`.
+4. Link and fetch the schema (needs a login): `shopify app dev` once, then `shopify app function schema --path extensions/kit-deal`, then `npm run typegen` in the extension. If deploy refuses the template's `api_version`, use the newest supported one and run those two again.
+5. Deploy: `shopify app deploy`. Approve the new `write_discounts` scope in the admin.
+6. Create the discount in the GraphiQL that `shopify app dev` opens: `.\tools\gql.ps1 -Operation CreateKitDeal` and `-Variables kit-deal-create`. Change a number later with `ChangeKitDealConfig` and `kit-deal-set-15`. No secret is in this repo.
+
+## Discount decisions
+1. **Classes and targets.** One discount with two classes. `PRODUCT` runs on `cart.lines.discounts.generate.run` (the kit discount, on cart lines). `SHIPPING` runs on `cart.delivery-options.discounts.generate.run` (free shipping, on delivery groups). One discount because the owner thinks of it as one deal with one configuration, and one place to switch it off.
+2. **Input queries.** Kit: each line's `id`, the merchandise `__typename` (lines that are not variants are ignored) and the product's `productType`; plus the discount's `discountClasses` and its configuration metafield. Shipping: the cart's `subtotalAmount.amount`, each line's `quantity` and, for variants, `requiresShipping`, `weight` and `weightUnit`, the `deliveryGroups` with each option's `handle` and `deliveryMethodType`; plus the same two discount fields. Asking for "everything about the product" would put titles, tags, images and prices into an input that has a 3 000 byte limit and an instruction cost, for data the rules never read.
+3. **Gaps and what I decided (each pinned by a test).**
+   - The R2 500 is the cart subtotal BEFORE the kit discount, so a kit deal never takes a customer under the free-shipping line. Exactly R2 500 qualifies.
+   - "More than 10 kg": exactly 10 kg still gets free shipping.
+   - A gift card or a digital map (a variant that does not require shipping) weighs nothing. A variant with no weight counts as 0 g. A weight with a unit we do not know, or a negative weight, makes the order "not provably light": the customer pays shipping.
+   - Weights are added with their own units (grams, kilograms, ounces, pounds) and multiplied by the quantity.
+   - Only the main-gear types count as a kind, and an accessory never does. Types are compared ignoring case and spaces. Four kinds is still 10%. One percentage applies to every main-gear line.
+   - Only delivery groups with a shipping option are discounted; pick-up groups are left alone.
+   - A subtotal that is not a number, or an empty cart, gets nothing.
+4. **Test carts.**
+
+| Cart | Rule | Returns |
+|---|---|---|
+| 3 jacket lines | kit | nothing (one kind) |
+| jacket + tent | kit | 5% on both lines |
+| 2 jackets + tent | kit | 5% on all three lines |
+| jacket + tent + boots + accessory | kit | 10% on the three, not the accessory |
+| jacket + tent + boots + pack | kit | 10% |
+| jacket + accessory, accessories only | kit | nothing |
+| a non-variant line, an empty cart, class missing | kit | nothing |
+| R2 500.00, 9 kg | shipping | free on the shipped group |
+| R2 499.99 | shipping | nothing |
+| R300, R999 (text would beat R2 500) | shipping | nothing |
+| Family Cabin Tent + boots (10.8 kg), R9 000 | shipping | nothing |
+| exactly 10 000 g / 10 001 g | shipping | free / nothing |
+| kilograms, pounds, ounces, quantities | shipping | by real weight |
+| no weight, gift card, unreadable weight | shipping | 0 g, 0 g, nothing |
+| pick-up only | shipping | nothing |
+| missing, not JSON, 150%, negative weight, empty type list, text limit, unknown field | configuration | no discount and no free shipping (unknown field ignored) |
+
+5. **Where the numbers live.** A JSON metafield on the discount itself (owner type DISCOUNT), namespace `$app:kit-deal`, key `config`, type `json`: `{ "mainTypes": [...], "twoKindsPercent": 5, "threeOrMoreKindsPercent": 10, "freeShippingMinimum": 2500, "maxWeightKg": 10 }`. The namespace is the app's reserved one, so only this app can write it, through `ChangeKitDealConfig` (or a settings page later). The function's code holds only the rules' shape, and the caps that decide what "silly" means.
+6. **A missing, malformed or silly configuration.** The function returns an empty list of operations, always: no kit discount and no free shipping, and a line in the log saying why. It never throws. Why: a function that throws is logged as a failed run in every checkout, and a wrong guess (a 150% discount, free shipping on everything) loses money. No discount is the safe answer: the customer still checks out and the shop loses nothing but the deal until someone fixes the number. Silly means a percentage over 50, a minimum spend of zero, a limit of zero or less, or three kinds worth less than two.
+7. **Next to other discounts.** `combinesWith` has all three set to false: this discount does not combine with order, product or shipping discounts from other sources (its own two rules always apply together). A customer who enters a code that cannot combine sees that the code cannot be used together with the automatic discount.

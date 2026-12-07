@@ -1,0 +1,17 @@
+query KitLinesInput {
+  cart {
+    lines {
+      id
+      merchandise {
+        __typename
+        ... on ProductVariant {
+          product { productType }
+        }
+      }
+    }
+  }
+  discount {
+    discountClasses
+    metafield(namespace: "$app:kit-deal", key: "config") { jsonValue }
+  }
+}

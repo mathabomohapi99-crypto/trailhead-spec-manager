@@ -1,0 +1,17 @@
+query KitShippingInput {
+  cart {
+    cost { subtotalAmount { amount } }
+    lines {
+      quantity
+      merchandise {
+        __typename
+        ... on ProductVariant { requiresShipping weight weightUnit }
+      }
+    }
+    deliveryGroups { id deliveryOptions { handle deliveryMethodType } }
+  }
+  discount {
+    discountClasses
+    metafield(namespace: "$app:kit-deal", key: "config") { jsonValue }
+  }
+}
